@@ -310,14 +310,94 @@ class PageDataTests(PointTestCase):
         self.assertEqual(siding["locked_by"], "York A to York Platform")
         self.assertIsNone(points["leeds_siding_c_b_point"]["locked_by"])
 
-    def test_page_is_told_when_hardware_stops_responding(self):
-        self.assertTrue(self.scripts("hardware")[None]["connected"])
+    def test_page_is_told_which_board_and_points_are_not_responding(self):
+        hardware = self.scripts("hardware")[None]
+        self.assertTrue(hardware["connected"])
+        self.assertEqual(hardware["silent_boards"], [])
 
         self.bus.write_i2c_block_data.side_effect = OSError(5, "I/O error")
         with self.assertLogs("i2c", level="WARNING"):
             self.click(self.find("york_siding_a_b"))
 
-        self.assertFalse(self.scripts("hardware")[None]["connected"])
+        self.assertEqual(self.scripts("hardware")[None]["silent_boards"], [2])
+        self.assertEqual(
+            [p["id"] for p in self.scripts("point").values() if p["unconfirmed"]],
+            ["york_siding_a_b"],
+        )
+
+
+class FaultyBus:
+    """An I2C bus where chosen boards do not answer."""
+
+    def __init__(self):
+        self.silent = set()
+        self.glitches = 0
+        self.tried = []
+        self.received = []
+
+    def write_i2c_block_data(self, address, register, data):
+        self.tried.append((address, data[0]))
+        if self.glitches:
+            self.glitches -= 1
+            raise OSError(110, "Connection timed out")
+        if address >> 4 in self.silent:
+            raise OSError(121, "Remote I/O error")
+        self.received.append((address, data[0]))
+
+
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        self.bus = FaultyBus()
+        self.control = i2c_control(bus=self.bus)
+        delay = patch("i2c.SEND_ATTEMPT_DELAY", 0)
+        delay.start()
+        self.addCleanup(delay.stop)
+
+    def silence(self, *boards):
+        self.bus.silent = set(boards)
+
+    def test_brief_glitch_is_retried_at_once(self):
+        self.bus.glitches = 2
+        self.control.SendState(1, 3, 1)
+        self.assertEqual(self.bus.received, [(0x10, 0b1010011)])
+        self.assertEqual(self.control.FailedPoints(), set())
+
+    def test_one_silent_board_does_not_stop_the_others(self):
+        self.silence(1)
+        with self.assertLogs("i2c", level="WARNING"):
+            self.control.SendState(1, 3, 1)
+        self.control.SendState(2, 4, 1)
+
+        self.assertEqual(self.bus.received, [(0x20, 0b1100100)])
+        self.assertEqual(self.control.FailedPoints(), {(1, 3)})
+
+    def test_only_the_latest_state_is_sent_when_a_board_returns(self):
+        self.silence(1)
+        with self.assertLogs("i2c", level="WARNING") as logs:
+            self.control.SendState(1, 3, 1)
+            self.control.SendState(1, 3, 0)
+            self.control.SendState(1, 4, 1)
+            self.assertFalse(self.control.RetryFailed())
+            self.silence()
+            self.assertTrue(self.control.RetryFailed())
+
+        self.assertEqual(
+            self.bus.received, [(0x10, 0b0010011), (0x10, 0b1010100)]
+        )
+        self.assertEqual(len(logs.output), 2, "one warning down, one back")
+
+        self.bus.received.clear()
+        self.assertFalse(self.control.RetryFailed())
+        self.assertEqual(self.bus.received, [], "points were sent twice")
+
+    def test_each_retry_tries_a_silent_board_only_once(self):
+        self.silence(1)
+        with self.assertLogs("i2c", level="WARNING"):
+            for point in range(4):
+                self.control.SendState(1, point, 1)
+        self.bus.tried.clear()
+        self.control.RetryFailed()
+        self.assertEqual(len(self.bus.tried), 1)
 
 
 class ServerTests(PointTestCase):
@@ -356,6 +436,24 @@ class ServerTests(PointTestCase):
                 if s.get("id") == point.id
             )
             self.assertTrue(script["turnout"])
+
+    def test_pages_update_when_a_board_comes_back(self):
+        point = self.find("york_siding_a_b")
+        self.bus.write_i2c_block_data.side_effect = OSError(121, "Remote I/O")
+        with self.assertLogs("i2c", level="WARNING"):
+            self.first.emit(
+                "click", {"x": point.GetGridX(), "y": point.GetGridY()}
+            )
+            self.second.get_received()
+            self.app.extensions["retry_failed_points"]()
+            self.assertEqual(self.second.get_received(), [])
+
+            self.bus.write_i2c_block_data.side_effect = None
+            self.app.extensions["retry_failed_points"]()
+
+        (event,) = self.second.get_received()
+        scripts = json.loads(event["args"][0])
+        self.assertFalse(any(s.get("unconfirmed") for s in scripts))
 
     def test_release_then_reset_from_the_toolbar(self):
         route = self.route("York A to York Platform")

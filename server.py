@@ -13,6 +13,10 @@ import static
 DEFAULT_PORT = 5001 if sys.platform == "darwin" else 5000
 
 
+# Seconds between attempts to reach a board that stopped responding.
+RETRY_INTERVAL = 5
+
+
 def get_server_ip() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
         connection.connect(("8.8.8.8", 80))
@@ -83,10 +87,26 @@ def create_app() -> Flask:
             broadcast_update()
         emit('release_result', {'released': released})
 
+    def retry_failed_points():
+        if engine.RetryFailedPoints():
+            socketio.emit('update', engine.GetAllDrawScripts())
+
+    app.extensions['retry_failed_points'] = retry_failed_points
     return app
+
+
+def run_retry_loop(app):
+    while True:
+        app.extensions['socketio'].sleep(RETRY_INTERVAL)
+        try:
+            app.extensions['retry_failed_points']()
+        except Exception:
+            # Keep retrying: one bad pass must not end the loop for good.
+            app.logger.exception("Retrying failed points went wrong")
 
 
 if __name__ == '__main__':
     app = create_app()
     socketio = app.extensions['socketio']
+    socketio.start_background_task(run_retry_loop, app)
     socketio.run(app, host='0.0.0.0', port=int(os.environ.get('PORT', DEFAULT_PORT)), allow_unsafe_werkzeug=True)

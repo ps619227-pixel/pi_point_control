@@ -32,6 +32,10 @@ class Point_Engine:
         i2c_state = point_state - static.POINT_STATE_STRAIGHT
         self._i2c.SendState(node, point, i2c_state)
 
+    def RetryFailedPoints(self):
+        """Resend failed point changes. Returns True if any got through."""
+        return self._i2c is not None and self._i2c.RetryFailed()
+
     # def GetNodeByID(self, id):
     #     for node in self.nodeList:
     #         if (node.id == id):
@@ -138,6 +142,10 @@ class Point_Engine:
                     draw_scripts.append(value)
 
         locked_by = self._locked_by()
+        failed_points = (
+            self._i2c.FailedPoints() if hasattr(self._i2c, "FailedPoints")
+            else set()
+        )
         for point in self.node_list:
             if isinstance(point, Node_Point):
                 draw_scripts.append({
@@ -148,11 +156,14 @@ class Point_Engine:
                     "turnout": point.point_state == static.POINT_STATE_TURNOUT,
                     "locked": point.locked == 1,
                     "locked_by": locked_by.get(point.id),
+                    "board": point.node,
+                    "unconfirmed": (point.node, point.point) in failed_points,
                 })
 
         draw_scripts.append({
             "type": "hardware",
             "connected": getattr(self._i2c, "bus", None) is not None,
+            "silent_boards": sorted({node for node, _ in failed_points}),
         })
 
         for route in self.route_list:

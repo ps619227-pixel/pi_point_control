@@ -16,6 +16,10 @@ uses port 5000 for AirPlay). Set `PORT` to use another port:
 Without the I2C hardware the server still runs, and the page shows
 "Screen only" to make clear that no physical points are moving.
 
+If an Arduino stops responding, the other boards keep working. Its points are
+circled on the page and the server resends their latest positions every 5
+seconds, so **they can move by themselves when the board comes back**.
+
 # Setup Autostart
 
 ## Script to create an executable on the PI to start the venv and run the server:

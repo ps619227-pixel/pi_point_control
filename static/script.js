@@ -7,6 +7,7 @@ const TAP_REACH = 24;      // how far from an item a tap still counts, in screen
 const MIN_START_SCALE = 0.7;
 const MAX_SCALE = 4;
 const INK = '#1d2733';
+const WARNING = '#c2185b';
 
 function drawLine(ctx, line) {
     ctx.strokeStyle = line.colour;
@@ -84,6 +85,15 @@ function drawButton(ctx, button) {
 
 function drawPoint(ctx, point) {
     const { x, y } = point;
+    if (point.unconfirmed) {
+        ctx.strokeStyle = WARNING;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.arc(x, y, POINT_RADIUS + 5, 0, 2 * Math.PI);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
     if (point.locked) {
         ctx.strokeStyle = INK;
         ctx.lineWidth = 2;
@@ -156,6 +166,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let scale = 1;
     let fitted = true;
     let lastTapped = null;
+    let silentBoards = [];
 
     function setConnected(connected) {
         document.body.classList.toggle('offline', !connected);
@@ -206,7 +217,9 @@ document.addEventListener('DOMContentLoaded', function () {
     function describe(item) {
         const name = nameOf(item.id);
         if (item.type === 'point') {
-            return name + ': ' + (item.turnout ? 'turnout' : 'straight');
+            return name + ': ' + (item.turnout ? 'turnout' : 'straight') +
+                (item.unconfirmed
+                    ? '. Not moved yet: board ' + item.board + ' is not responding' : '');
         }
         if (item.type === 'toggle_button') {
             return name + ': ' + item.status;
@@ -285,9 +298,23 @@ document.addEventListener('DOMContentLoaded', function () {
         const link = items.find((i) => i.type === 'hardware');
         hardware.hidden = !link;
         if (link) {
-            hardware.textContent = link.connected
-                ? 'Points connected' : 'Screen only: points not connected';
-            hardware.classList.toggle('connected', link.connected);
+            const silent = link.silent_boards;
+            if (!link.connected) {
+                hardware.textContent = 'Screen only: points not connected';
+            } else if (silent.length) {
+                hardware.textContent = (silent.length > 1 ? 'Boards ' : 'Board ') +
+                    silent.join(', ') + ' not responding. Retrying…';
+            } else {
+                hardware.textContent = 'Points connected';
+            }
+            hardware.classList.toggle('connected', link.connected && !silent.length);
+
+            const returned = silentBoards.filter((board) => !silent.includes(board));
+            if (returned.length) {
+                status.textContent = 'Board ' + returned.join(', ') +
+                    ' is responding again. Its points have been updated.';
+            }
+            silentBoards = silent;
         }
 
         const changed = lastTapped && items.find(
